@@ -21,7 +21,6 @@ dmrtClass <- R6::R6Class(
         if (!all(term %in% private$.allFactors())) next
         ft <- private$.sortTerm(term)
         tb <- self$results$postHocTables$get(key = term)
-        tb$setTitle(paste0("Duncan's Multiple Range Test: ", paste(ft, collapse = " \u00d7 ")))
         for (i in seq_along(ft))
           tb$addColumn(name = paste0("f", i), title = ft[i], type = "text", index = i)
       }
@@ -101,6 +100,8 @@ dmrtClass <- R6::R6Class(
           g  <- res$groups[[lab(t)]]
           lt <- lettersOf(g)
           tb <- self$results$postHocTables$get(key = t)
+          tb$setTitle(paste0("Duncan's Multiple Range Test (", opts$dep, "): ",
+                             paste(private$.sortTerm(t), collapse = " \u00d7 ")))
           tb$getColumn("mean")$setTitle(if (res$adjusted) "Adjusted mean" else "Mean")
           gr <- lt$groups
           nf <- length(g$factors)
