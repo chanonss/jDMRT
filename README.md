@@ -6,7 +6,7 @@ and food/sensory research.
 
 ## How to use
 1. **Dependent Variable**, **Fixed Factors** (one or more), optional **Block** (additive, for RCBD).
-2. **Model** (collapsed): terms default to the full factorial; edit them as in jamovi's ANOVA.
+2. **Model** (collapsed): terms default to main effects only; add interaction terms in Model Terms when needed.
    For an RCBD put the block in the Block box so it is not crossed with the factors.
 3. **Post Hoc Tests**: move terms to the box and tick **Duncan's multiple range test**.
    Nothing post hoc runs until you do.

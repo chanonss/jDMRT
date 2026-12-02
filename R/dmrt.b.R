@@ -41,7 +41,7 @@ dmrtClass <- R6::R6Class(
       names(facs) <- fn
       inModelVars <- function(t) length(t) > 0 && all(t %in% fn)
       terms <- Filter(inModelVars, opts$modelTerms)
-      if (!length(terms)) terms <- .duncanFullFactorial(opts$factors)
+      if (!length(terms)) terms <- lapply(opts$factors, function(factor) factor)
       if (hasBlock && !any(vapply(terms, function(t) identical(t, opts$blk), TRUE)))
         terms <- c(terms, list(opts$blk))
       blkTerm <- function(t) hasBlock && opts$blk %in% t
@@ -69,6 +69,7 @@ dmrtClass <- R6::R6Class(
 
       # ANOVA table ----------------------------------------------------------------
       tab <- self$results$anova
+      tab$setTitle(paste0("ANOVA (Type III sums of squares): ", opts$dep))
       a <- res$anova
       if (tab$rowCount == 0) for (i in seq_len(nrow(a))) {
         vals <- list(term = if (hasBlock && a$term[i] == opts$blk) paste0(opts$blk, " (block)") else a$term[i],
@@ -130,6 +131,7 @@ dmrtClass <- R6::R6Class(
       if (opts$reportTable) {
         dg <- if (identical(opts$decimals, "auto")) "auto" else as.integer(opts$decimals)
         rt <- self$results$report
+        rt$setTitle(paste0("Report table: ", opts$dep))
         i <- 0
         for (t in uniq(repTerms)) {
           g  <- res$groups[[lab(t)]]

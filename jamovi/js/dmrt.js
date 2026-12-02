@@ -101,7 +101,8 @@ module.exports = {
             }
         }
 
-        termsList = utils.getCombinations(varsDiff.added, termsList);
+        for (var i = 0; i < varsDiff.added.length; i++)
+            termsList.push([varsDiff.added[i]]);
         termsChanged = termsChanged || varsDiff.added.length > 0;
 
         // drop terms that use a variable which is neither a factor nor the current block
