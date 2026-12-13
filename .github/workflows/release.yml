@@ -177,8 +177,8 @@ jobs:
           export R_LIBS="$JMV_RLIB$LIB_SEP$BASE_LIB"
 
           for pkg in node jmvtools; do
-  "$RSCRIPT" -e "install.packages('$pkg', repos = 'https://repo.jamovi.org', lib = Sys.getenv('JMV_RLIB'), type = 'source', dependencies = FALSE)"
-done
+            "$RSCRIPT" -e "install.packages('$pkg', repos = 'https://repo.jamovi.org', lib = Sys.getenv('JMV_RLIB'), type = 'source', dependencies = FALSE)"
+          done
 
           JMC="$JMV_RLIB/jmvtools/node_modules/jamovi-compiler/index.js"
           test -f "$JMC" || { echo "ERROR: jamovi-compiler not found at $JMC"; exit 1; }
