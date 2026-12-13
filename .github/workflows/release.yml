@@ -1,0 +1,237 @@
+name: Build & Release jDMRT (.jmo)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }}, jamovi ${{ matrix.line }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+            line: '2.7'
+          - os: macos-latest
+            platform: macos-arm64
+            line: '2.7'
+          - os: windows-latest
+            platform: windows-x64
+            line: '28'
+          - os: macos-latest
+            platform: macos-arm64
+            line: '28'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install jamovi (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          line="${{ matrix.line }}"
+          case "$line" in
+            2.7) ver="2.7.41.0" ;;
+            *)   ver="28.17.0.0" ;;
+          esac
+          api="$(curl -fsSL --max-time 30 https://formulae.brew.sh/api/cask/jamovi.json \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
+          case "$api" in "$line".*) ver="$api" ;; esac
+
+          arch="$(uname -m)"
+          [ "$arch" = "arm64" ] || arch="x64"
+
+          get() {
+            local tries="${2:-1}" n
+            for n in $(seq 1 "$tries"); do
+              [ "$n" = 1 ] || sleep 15
+              rm -f jamovi.dmg
+              if curl -fsSL --max-time 900 -o jamovi.dmg "https://archives.jamovi.org/jamovi-$1-macos-$arch.dmg" \
+                && [ "$(stat -f %z jamovi.dmg)" -gt 5000000 ]; then
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          if ! get "$ver" 3; then
+            ok=0
+            for p in $(seq 45 -1 0); do
+              case "$line" in
+                *.*) cand="$line.$p.0" ;;
+                *)   cand="$line.$p.0.0" ;;
+              esac
+              if get "$cand" 1; then
+                ver="$cand"
+                ok=1
+                break
+              fi
+            done
+            [ "$ok" = 1 ] || { echo "ERROR: no jamovi $line macOS installer found on archives.jamovi.org"; exit 1; }
+          fi
+
+          echo "Using jamovi $ver ($(stat -f %z jamovi.dmg) bytes, $arch)"
+          mnt="$(hdiutil attach -nobrowse -readonly jamovi.dmg | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)"
+          cp -R "$mnt/jamovi.app" /Applications/jamovi.app
+          hdiutil detach "$mnt" -quiet || true
+          test -d /Applications/jamovi.app || { echo "ERROR: jamovi.app missing after install"; exit 1; }
+          echo "JAMOVI_HOME=/Applications/jamovi.app" >> "$GITHUB_ENV"
+          "/Applications/jamovi.app/Contents/Frameworks/R.framework/Versions/Current/Resources/bin/R" --version | head -1
+
+      - name: Install jamovi (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          function Get-Jamovi($v, $tries = 1) {
+            $url = "https://archives.jamovi.org/jamovi-$v-win-x64.exe"
+            for ($n = 1; $n -le $tries; $n++) {
+              if ($n -gt 1) { Start-Sleep -Seconds 15 }
+              Write-Host "Trying $url (attempt $n of $tries)"
+              Remove-Item jamovi-setup.exe -ErrorAction SilentlyContinue
+              & curl.exe -fsSL --max-time 900 -o jamovi-setup.exe $url
+              if ($LASTEXITCODE -eq 0 -and (Get-Item jamovi-setup.exe -ErrorAction SilentlyContinue).Length -gt 5000000) {
+                return $true
+              }
+            }
+            return $false
+          }
+
+          $line = "${{ matrix.line }}"
+          $ver = if ($line -eq "2.7") { "2.7.41.0" } else { "28.17.0.0" }
+          try {
+            $api = (Invoke-RestMethod -UseBasicParsing "https://formulae.brew.sh/api/cask/jamovi.json").version
+            if ($api -like "$line.*") { $ver = $api }
+          } catch {}
+
+          $ok = Get-Jamovi $ver 3
+          if (-not $ok) {
+            foreach ($p in 45..0) {
+              $cand = if ($line -match '\.') { "$line.$p.0" } else { "$line.$p.0.0" }
+              if (Get-Jamovi $cand 1) {
+                $ver = $cand
+                $ok = $true
+                break
+              }
+            }
+          }
+          if (-not $ok) { Write-Error "No jamovi $line Windows installer found on archives.jamovi.org"; exit 1 }
+
+          Write-Host "Using jamovi $ver ($((Get-Item jamovi-setup.exe).Length) bytes)"
+          Start-Process -Wait -FilePath ".\jamovi-setup.exe" -ArgumentList '/S', '/D=C:\jamovi'
+
+          $jhome = $null
+          foreach ($r in @("C:\jamovi", "$env:ProgramFiles\jamovi", "${env:ProgramFiles(x86)}\jamovi", "$env:LOCALAPPDATA\jamovi")) {
+            if ($r -and (Test-Path (Join-Path $r "Frameworks\R\bin\x64\R.exe"))) {
+              $jhome = $r
+              break
+            }
+          }
+          if (-not $jhome) { Write-Error "jamovi R.exe not found after install"; exit 1 }
+
+          Write-Host "jamovi home: $jhome"
+          & (Join-Path $jhome "Frameworks\R\bin\x64\R.exe") --version 2>&1 | Select-Object -First 1
+          "JAMOVI_HOME=$($jhome -replace '\\','/')" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Build .jmo module
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "JAMOVI_HOME=$JAMOVI_HOME"
+
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            RSCRIPT="$JAMOVI_HOME/Frameworks/R/bin/x64/Rscript.exe"
+            BASE_LIB="$JAMOVI_HOME/Resources/modules/base/R"
+            TMP_DIR="$(cygpath -m "$RUNNER_TEMP")"
+            LIB_SEP=";"
+          else
+            R_RES="$JAMOVI_HOME/Contents/Frameworks/R.framework/Versions/Current/Resources"
+            RSCRIPT="$R_RES/bin/Rscript"
+            BASE_LIB="$JAMOVI_HOME/Contents/Resources/modules/base/R"
+            TMP_DIR="$RUNNER_TEMP"
+            LIB_SEP=":"
+            export RHOME="$R_RES"
+          fi
+
+          export JMV_RLIB="$TMP_DIR/jmvtools-lib"
+          mkdir -p "$JMV_RLIB"
+          export R_LIBS="$JMV_RLIB$LIB_SEP$BASE_LIB"
+
+          "$RSCRIPT" -e "install.packages('jmvtools', repos = 'https://repo.jamovi.org', lib = Sys.getenv('JMV_RLIB'), type = 'source', dependencies = FALSE)"
+
+          JMC="$JMV_RLIB/jmvtools/node_modules/jamovi-compiler/index.js"
+          test -f "$JMC" || { echo "ERROR: jamovi-compiler not found at $JMC"; exit 1; }
+
+          node "$JMC" --build . --home "$JAMOVI_HOME" 2>&1
+
+          JMO="$(find . -maxdepth 1 -name '*.jmo' -type f | head -1)"
+          test -n "$JMO" || { echo "ERROR: no .jmo produced"; exit 1; }
+
+          VERSION="$(awk '/^Version:/ { print $2 }' DESCRIPTION)"
+          OUT="jDMRT_${VERSION}_${{ matrix.platform }}_jamovi${{ matrix.line }}.jmo"
+          mv "$JMO" "$OUT"
+          echo "Built: $OUT"
+          unzip -p "$OUT" "jDMRT/jamovi.yaml" | grep -iE 'name|version|rVersion' || true
+          ls -lh "$OUT"
+
+      - name: Upload .jmo artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jmo-${{ matrix.platform }}-jamovi${{ matrix.line }}
+          path: 'jDMRT_*.jmo'
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download all .jmo artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: jmo-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: List release assets
+        run: ls -lh release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*.jmo
+          generate_release_notes: true
+          body: |
+            ## Download & Install (Sideload)
+
+            Pick the `.jmo` file that matches your **operating system** and **jamovi version** (check **⋮ → About** in jamovi):
+
+            | Platform | jamovi 2.7 (Solid) | jamovi 28 (Current) |
+            | --- | --- | --- |
+            | **Windows (64-bit)** | `*_windows-x64_jamovi2.7.jmo` | `*_windows-x64_jamovi28.jmo` |
+            | **macOS (Apple Silicon)** | `*_macos-arm64_jamovi2.7.jmo` | `*_macos-arm64_jamovi28.jmo` |
+
+            ### How to install
+            1. Download the matching `.jmo` file below.
+            2. Open **jamovi**.
+            3. Click **Modules (+)** → **jamovi library** → **Sideload** (top-right arrow icon) → select the downloaded `.jmo` file.
+            4. The module will appear under the **DMRT** menu.
